@@ -30,7 +30,7 @@ WEB_DIR = _BASE / "web"
 DATA_DIR = settings.default_data_dir()
 PORT = int(os.environ.get("METALUPDATE_PORT", "8321"))
 
-VERSION = "0.2"
+VERSION = "0.3"
 
 
 def _setup_logging() -> None:
@@ -229,6 +229,16 @@ def _open_native_folder_dialog(start_path: str | None) -> str | None:
 app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
 
 
+@app.after_request
+def _no_cache_local_assets(resp):
+    """L'app tourne en local : aucun cache navigateur, pour qu'un build
+    récent soit toujours servi (un app.js ancien en cache provoquait des
+    comportements fantômes — scans qui « ne font rien »). Flask pose déjà
+    « no-cache » sur les fichiers statiques : on remplace par « no-store »."""
+    resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    return resp
+
+
 @app.get("/")
 def index():
     return send_from_directory(WEB_DIR, "index.html")
@@ -254,11 +264,14 @@ def api_set_root():
     path = str(path).strip().strip('"')
     if not path or not Path(path).is_dir():
         return jsonify({"error": "Dossier introuvable"}), 400
-    resolved = str(Path(path).resolve())
+    # Pas de resolve() : sur Windows il convertirait un lecteur mappé
+    # (M:\Musique) en chemin réseau UNC. On garde la forme saisie,
+    # et un UNC couvert par un lecteur mappé est ramené à la lettre.
+    root = settings.normalize_root(path)
     s = settings.load()
-    s["root"] = resolved
+    s["root"] = root
     settings.save(s)
-    return jsonify({"root": resolved})
+    return jsonify({"root": root})
 
 
 @app.post("/api/picker")
@@ -267,7 +280,7 @@ def api_picker():
     chosen = _open_native_folder_dialog(s.get("root"))
     if not chosen:
         return jsonify({"path": None})
-    return jsonify({"path": str(Path(chosen).resolve())})
+    return jsonify({"path": settings.normalize_root(chosen)})
 
 
 @app.post("/api/exclusions")
@@ -290,6 +303,9 @@ def api_scan_start():
     root = s.get("root")
     if not root or not Path(root).is_dir():
         return jsonify({"error": "Aucun dossier de musique défini"}), 400
+    # Un scan tourne déjà (autre onglet, double clic) : on ne le relance pas.
+    if JOB is not None and JOB.snapshot()["status"] == "running":
+        return jsonify({"started": False, "scan": JOB.snapshot()})
     job = start_scan(root)
     return jsonify({"started": True, "scan": job.snapshot()})
 

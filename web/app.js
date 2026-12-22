@@ -57,6 +57,8 @@ async function applyRoot(path) {
   const res = await post("/api/root", { path });
   state.root = res.root;
   $("#rootPath").value = res.root;
+  // Attendu de l'utilisateur : appliquer le dossier lance la comparaison.
+  if (!state.scanning) startScan();
 }
 
 async function bindConfig() {
@@ -83,9 +85,12 @@ async function bindConfig() {
 
   const addExclusion = async () => {
     const input = $("#exclusionInput");
-    const value = input.value.trim();
-    if (!value) return;
-    state.exclusions.push(value);
+    // Plusieurs exclusions possibles, séparées par des virgules.
+    const parts = input.value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    for (const value of parts) {
+      if (!state.exclusions.includes(value)) state.exclusions.push(value);
+    }
     input.value = "";
     await post("/api/exclusions", { exclusions: state.exclusions });
     renderExclusions();
@@ -136,12 +141,25 @@ async function startScan(resume = false) {
   }
 
   let idleRetries = 0;
+  let netErrors = 0;
   for (;;) {
     let scan;
     try {
       scan = await api("/api/scan");
+      netErrors = 0;
     } catch {
-      await sleep(1200); // erreur réseau passagère : on réessaie en silence
+      // Erreur réseau : le serveur est probablement redémarré.
+      // On n'attend pas indéfiniment, on signale après 4 échecs.
+      netErrors += 1;
+      if (netErrors > 4) {
+        finishScan(
+          null,
+          "Liaison avec MetalUpdate perdue (application fermée ou redémarrée ?). " +
+            "Relance MetalUpdate puis « Lancer la comparaison »."
+        );
+        return;
+      }
+      await sleep(1200);
       continue;
     }
     if (scan.status === "idle") {

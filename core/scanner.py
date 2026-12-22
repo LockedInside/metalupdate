@@ -9,6 +9,7 @@ Le titre et l'année sont lus en priorité dans ``album.nfo``
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -90,7 +91,9 @@ def _is_excluded(rel_posix: str, exclusions: set[str]) -> bool:
 
 def scan_folder(root: str | Path, exclusions: list[str] | None = None) -> list[LocalArtist]:
     """Parcourt ``root`` et renvoie la liste des artistes et albums locaux."""
-    root = Path(root).resolve()
+    # Pas de resolve() : sur Windows il convertirait un lecteur mappé
+    # (M:\Musique) en chemin réseau UNC dans tous les chemins renvoyés.
+    root = Path(os.path.normpath(str(root).strip().strip('"')))
     exclusions = {
         _normalize_exclusion(e) for e in (exclusions or []) if str(e).strip()
     }
