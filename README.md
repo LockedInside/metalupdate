@@ -79,6 +79,12 @@ web/
 - Ton dossier de musique est lu **localement** ; les noms de fichiers ne quittent pas ta machine.
 - Cache et réglages : `~/.metalupdate/` (`cache.sqlite`, `settings.json`, `aliases.json`).
 
+## Dépannage
+
+- **Double-clic sur l'exé alors qu'il tourne déjà** : MetalUpdate détecte l'instance existante, ouvre la page déjà active et se ferme tout seul. Normalement rien à faire.
+- **La page ne répond pas / « Aucun scan en cours côté serveur »** : une instance orpheline tient encore le port 8321 sans servir. Cherche `MetalUpdate.exe` dans le Gestionnaire des tâches, termine-le, puis relance.
+- **Journal d'activité** : tout ce qui se passe (démarrage, scan, erreurs) est tracé dans `~/.metalupdate/metalupdate.log` (soit `C:\Users\<toi>\.metalupdate\metalupdate.log`). Envoie ce fichier si tu signales un bug.
+
 ## Limites connues
 
 - Seuls les **albums** (type « Album ») de MusicBrainz sont pris en compte (pas les EP ni les singles) ; les enregistrements live (titres « AAAA-MM-JJ : lieu » / « Live in … ») sont exclus des « manquants ». Les box sets et rééditions regroupées de MusicBrainz peuvent apparaître : ce sont des faux négatifs possibles, à ignorer si besoin.

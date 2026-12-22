@@ -11,6 +11,7 @@ sont mémorisés dans ``~/.metalupdate``.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
@@ -28,6 +29,27 @@ _BASE = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent
 WEB_DIR = _BASE / "web"
 DATA_DIR = settings.default_data_dir()
 PORT = int(os.environ.get("METALUPDATE_PORT", "8321"))
+
+VERSION = "0.2"
+
+
+def _setup_logging() -> None:
+    """Journal d'activité dans ``~/.metalupdate/metalupdate.log`` (et console)."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        fh = logging.FileHandler(DATA_DIR / "metalupdate.log", encoding="utf-8")
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        root.addHandler(sh)
+    logging.getLogger("werkzeug").setLevel(logging.INFO)
+
+
+log = logging.getLogger("metalupdate")
 
 
 # --------------------------------------------------------------------------- #
@@ -125,20 +147,25 @@ def _process_artist(artist: scanner.LocalArtist, root: str) -> dict:
     return base
 
 
-def _run_job(job: ScanJob, root: str) -> None:
+def _fail_job(job: ScanJob, message: str) -> None:
+    with job.lock:
+        job.status = "error"
+        job.error = message
+        job.finished_at = time.time()
+
+
+def _run_job_inner(job: ScanJob, root: str) -> None:
     try:
         artists = scanner.scan_folder(root, settings.load().get("exclusions"))
     except OSError as exc:
-        with job.lock:
-            job.status = "error"
-            job.error = f"Dossier illisible : {exc}"
-            job.finished_at = time.time()
+        _fail_job(job, f"Dossier illisible : {exc}")
         return
     with job.lock:
         job.total = len(artists)
     for artist in artists:
         with job.lock:
             job.current = artist.name
+        log.info("scan : artiste « %s »", artist.name)
         result = _process_artist(artist, root)
         with job.lock:
             job.artists.append(result)
@@ -146,6 +173,16 @@ def _run_job(job: ScanJob, root: str) -> None:
         job.status = "done"
         job.current = None
         job.finished_at = time.time()
+    log.info("scan terminé : %d artiste(s)", len(job.artists))
+
+
+def _run_job(job: ScanJob, root: str) -> None:
+    log.info("scan démarré (dossier=%s)", root)
+    try:
+        _run_job_inner(job, root)
+    except Exception:
+        log.exception("erreur inattendue pendant le scan")
+        _fail_job(job, "Erreur inattendue pendant le scan (détails dans metalupdate.log)")
 
 
 def start_scan(root: str) -> ScanJob:
@@ -202,6 +239,8 @@ def api_state():
     s = settings.load()
     return jsonify(
         {
+            "version": VERSION,
+            "pid": os.getpid(),
             "root": s.get("root"),
             "exclusions": s.get("exclusions") or [],
             "scan": JOB.snapshot() if JOB else None,
@@ -251,8 +290,8 @@ def api_scan_start():
     root = s.get("root")
     if not root or not Path(root).is_dir():
         return jsonify({"error": "Aucun dossier de musique défini"}), 400
-    start_scan(root)
-    return jsonify({"started": True})
+    job = start_scan(root)
+    return jsonify({"started": True, "scan": job.snapshot()})
 
 
 @app.get("/api/scan")
@@ -291,13 +330,83 @@ def api_artist_search():
         return jsonify({"error": str(exc)}), 502
 
 
+def _port_in_use(host: str, port: int) -> bool:
+    """Vrai si un serveur répond déjà sur ``host:port``.
+
+    On utilise un *connect* (et non un *bind*) : sur Windows le serveur
+    Flask active ``SO_REUSEADDR``, ce qui autorise plusieurs sockets à se
+    lier au même port — un second bind « réussirait » alors qu'un serveur
+    est déjà en cours. Un connect, lui, ne passe que si quelqu'un écoute.
+    """
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.4)
+        try:
+            s.connect((host, port))
+            return True
+        except OSError:
+            return False
+
+
+def _open_browser() -> None:
+    if os.environ.get("METALUPDATE_NO_BROWSER") == "1":
+        return
+    threading.Timer(
+        1.0, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")
+    ).start()
+
+
 # --------------------------------------------------------------------------- #
 def main() -> None:
-    if os.environ.get("METALUPDATE_NO_BROWSER") != "1":
-        threading.Timer(
-            1.2, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")
-        ).start()
-    app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
+    _setup_logging()
+    log.info(
+        "démarrage — version=%s pid=%s port=%s frozen=%s root=%s",
+        VERSION, os.getpid(), PORT, FROZEN, settings.load().get("root"),
+    )
+
+    # Cas fréquent : on double-clique l'exécutable alors qu'une instance est
+    # déjà en cours (fenêtre ouverte, ou orpheline qui tient encore le port).
+    # Comme Windows autorise le double-bind (SO_REUSEADDR), la 2ᵉ instance
+    # s'allumerait silencieusement et répondrait à côté de la 1ʳᵉ — c'est la
+    # source du « POST vu par une instance, GET vu par l'autre ». On détecte
+    # donc un serveur déjà actif et on le laisse faire : on ouvre le
+    # navigateur sur l'instance existante, puis on quitte proprement.
+    if _port_in_use("127.0.0.1", PORT):
+        message = (
+            f"MetalUpdate est déjà en cours sur le port {PORT}.\n"
+            "La fenêtre existante a été ouverte. Cette instance se ferme.\n"
+            "(Si la page ne répond pas, cherche « MetalUpdate.exe » dans le "
+            "Gestionnaire des tâches, termine-le, puis relance.)\n"
+        )
+        log.info("instance déjà en cours sur %s — on ouvre le navigateur et on quitte", PORT)
+        print(message)
+        _open_browser()
+        try:
+            input("Appuie sur Entrée pour quitter…")
+        except EOFError:
+            pass
+        return
+
+    _open_browser()
+    try:
+        app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
+    except OSError as exc:
+        # Concurrence de dernière minute (deux lancements quasi simultanés).
+        message = (
+            f"ERREUR : démarrage impossible — {exc}\n"
+            f"Le port {PORT} vient d'être pris par une autre instance de "
+            "MetalUpdate.\n"
+            "Une fenêtre s'est peut-être ouverte : si ce n'est pas le cas, "
+            "relance l'application.\n"
+        )
+        log.error("démarrage impossible : %s", exc)
+        print(message, file=sys.stderr)
+        try:
+            input("Appuie sur Entrée pour quitter…")
+        except EOFError:
+            pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":

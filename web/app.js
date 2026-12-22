@@ -135,6 +135,7 @@ async function startScan(resume = false) {
     }
   }
 
+  let idleRetries = 0;
   for (;;) {
     let scan;
     try {
@@ -144,8 +145,25 @@ async function startScan(resume = false) {
       continue;
     }
     if (scan.status === "idle") {
-      finishScan(null, "Aucun scan en cours côté serveur");
-      return;
+      // Le serveur qui répond n'a pas reçu notre POST (instance redémarrée,
+      // onglet orphelin, double instance…). On relance le scan côté serveur.
+      idleRetries += 1;
+      if (idleRetries > 2) {
+        finishScan(
+          null,
+          "Aucun scan en cours côté serveur après 3 tentatives. " +
+            "Ferme toute autre fenêtre MetalUpdate (Gestionnaire des tâches) et relance."
+        );
+        return;
+      }
+      setScanStatus("Relance du scan côté serveur…", { spinner: true });
+      try {
+        await post("/api/scan", {});
+      } catch (e) {
+        finishScan(null, e.message);
+        return;
+      }
+      continue;
     }
     if (scan.status !== "running") {
       finishScan(scan);
