@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -14,6 +15,8 @@ import time
 from pathlib import Path
 
 import requests
+
+log = logging.getLogger("metalupdate")
 
 BASE_URL = "https://musicbrainz.org/ws/2"
 USER_AGENT = "metalupdate/0.1 ( https://github.com/LockedInside/metalupdate )"
@@ -50,8 +53,14 @@ def _connect(data_dir: Path) -> sqlite3.Connection:
     return conn
 
 
-def _throttled_get(url: str, params: dict, retries: int = 6) -> dict:
-    """GET JSON avec limitation de débit et retry sur 5xx / réseau."""
+def _throttled_get(url: str, params: dict, retries: int = 3) -> dict:
+    """GET JSON avec limitation de débit et retry bref sur 5xx / réseau.
+
+    Les retries sont volontairement courts : si MusicBrainz est saturé
+    (503) pendant une période, c'est le circuit d'arrêt du scan (app.py)
+    qui doit produire une erreur claire — pas des dizaines de minutes
+    d'attente par artiste.
+    """
     global _last_request_at
     last_error = "inconnu"
     for attempt in range(retries):
@@ -65,11 +74,14 @@ def _throttled_get(url: str, params: dict, retries: int = 6) -> dict:
                 url,
                 params=params,
                 headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-                timeout=30,
+                timeout=20,
             )
         except requests.RequestException as exc:
             last_error = f"réseau : {exc}"
-            time.sleep(min(2.0 ** (attempt + 1), 30))
+            log.warning(
+                "MusicBrainz — %s (tentative %d/%d)", last_error, attempt + 1, retries
+            )
+            time.sleep(min(2.0 ** (attempt + 1), 10))
             continue
         if resp.status_code == 200:
             try:
@@ -78,7 +90,10 @@ def _throttled_get(url: str, params: dict, retries: int = 6) -> dict:
                 raise MusicBrainzError("réponse non-JSON de MusicBrainz") from None
         if 500 <= resp.status_code < 600:
             last_error = f"HTTP {resp.status_code}"
-            time.sleep(min(2.0 ** (attempt + 1), 30))
+            log.warning(
+                "MusicBrainz — %s (tentative %d/%d)", last_error, attempt + 1, retries
+            )
+            time.sleep(min(2.0 ** (attempt + 1), 10))
             continue
         raise MusicBrainzError(
             f"MusicBrainz a répondu {resp.status_code} : {resp.text[:200]}"

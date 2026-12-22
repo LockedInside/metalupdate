@@ -30,7 +30,7 @@ WEB_DIR = _BASE / "web"
 DATA_DIR = settings.default_data_dir()
 PORT = int(os.environ.get("METALUPDATE_PORT", "8321"))
 
-VERSION = "0.3"
+VERSION = "0.4"
 
 
 def _setup_logging() -> None:
@@ -151,7 +151,25 @@ def _fail_job(job: ScanJob, message: str) -> None:
     with job.lock:
         job.status = "error"
         job.error = message
+        job.current = None
         job.finished_at = time.time()
+
+
+# Circuit d'arrêt : MusicBrainz saturé (503) ou injoignable.
+# Au-delà de ce nombre d'artistes consécutifs en erreur réseau, le scan
+# s'arrête avec un message clair — au lieu de gaspiller des heures
+# de retries sur 180 artistes.
+MAX_CONSECUTIVE_MB_ERRORS = 3
+_MB_STATUS_ERRORS = {"inaccessible", "http", "réseau", "503", "502", "504", "busy"}
+
+
+def _is_mb_outage_error(result: dict) -> bool:
+    """Vrai si l'échec de l'artiste ressemble à une panne MusicBrainz
+    (503/502/réseau), et non à un artiste introuvable ou ambigu."""
+    if result.get("status") != "error":
+        return False
+    msg = (result.get("error") or "").lower()
+    return any(marker in msg for marker in _MB_STATUS_ERRORS)
 
 
 def _run_job_inner(job: ScanJob, root: str) -> None:
@@ -162,6 +180,7 @@ def _run_job_inner(job: ScanJob, root: str) -> None:
         return
     with job.lock:
         job.total = len(artists)
+    consecutive_mb_errors = 0
     for artist in artists:
         with job.lock:
             job.current = artist.name
@@ -169,6 +188,29 @@ def _run_job_inner(job: ScanJob, root: str) -> None:
         result = _process_artist(artist, root)
         with job.lock:
             job.artists.append(result)
+        if _is_mb_outage_error(result):
+            consecutive_mb_errors += 1
+            log.warning(
+                "panne MusicBrainz — artiste « %s » : %s (%d erreur(s) consécutive(s))",
+                artist.name, result.get("error"), consecutive_mb_errors,
+            )
+            if consecutive_mb_errors >= MAX_CONSECUTIVE_MB_ERRORS:
+                last_err = (result.get("error") or "erreur inconnue")[:120]
+                _fail_job(
+                    job,
+                    f"MusicBrainz est inaccessible ou saturé ({last_err}). "
+                    f"Le scan a été arrêté après {consecutive_mb_errors} "
+                    "artistes consécutifs en erreur. Réessayez dans quelques "
+                    "minutes — les artistes déjà téléchargés sont en cache "
+                    "et seront instantanés.",
+                )
+                log.error(
+                    "scan arrêté (circuit d'arrêt) : %d erreurs MusicBrainz consécutives",
+                    consecutive_mb_errors,
+                )
+                return
+        else:
+            consecutive_mb_errors = 0
     with job.lock:
         job.status = "done"
         job.current = None
