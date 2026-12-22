@@ -77,15 +77,22 @@ def _parse_folder_name(artist_name: str, folder_name: str) -> tuple[str, int | N
     return name, None
 
 
+def _normalize_exclusion(e: str) -> str:
+    """« Anathema / Album » == « Anathema/Album », insensible à la casse."""
+    e = re.sub(r"\s*/\s*", "/", str(e).strip().replace("\\", "/"))
+    return e.strip("/").lower()
+
+
 def _is_excluded(rel_posix: str, exclusions: set[str]) -> bool:
-    return any(rel_posix == e or rel_posix.startswith(e + "/") for e in exclusions)
+    rel = rel_posix.lower()
+    return any(rel == e or rel.startswith(e + "/") for e in exclusions)
 
 
 def scan_folder(root: str | Path, exclusions: list[str] | None = None) -> list[LocalArtist]:
     """Parcourt ``root`` et renvoie la liste des artistes et albums locaux."""
     root = Path(root).resolve()
     exclusions = {
-        str(e).strip().replace("\\", "/").strip("/") for e in (exclusions or []) if str(e).strip()
+        _normalize_exclusion(e) for e in (exclusions or []) if str(e).strip()
     }
     artists: list[LocalArtist] = []
     try:
