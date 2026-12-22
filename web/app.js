@@ -99,42 +99,67 @@ async function bindConfig() {
 }
 
 /* ---------------- Scan ---------------- */
-function setScanStatus(html, spinner = false) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function setScanStatus(html, opts = {}) {
+  const { spinner = false, progress = null } = opts;
   const box = $("#scanStatus");
   box.classList.remove("hidden");
-  box.innerHTML = (spinner ? '<span class="spinner"></span>' : "") + html;
+  const bar =
+    progress === null
+      ? ""
+      : `<div class="progress${progress < 0 ? " indeterminate" : ""}"><div class="progress-fill"></div></div>`;
+  box.innerHTML =
+    `<div class="scan-status-line">${spinner ? '<span class="spinner"></span>' : ""}${html}</div>` +
+    bar;
+  if (progress !== null && progress >= 0) {
+    const pct = Math.max(0, Math.min(100, Math.round(progress * 100)));
+    box.querySelector(".progress-fill").style.width = pct + "%";
+  }
 }
 
-async function startScan() {
+async function startScan(resume = false) {
   if (state.scanning) return;
   state.scanning = true;
   state.artists = [];
   renderResults();
   $("#btnScan").disabled = true;
-  setScanStatus("Lecture du dossier…", true);
+  setScanStatus("Lecture du dossier…", { spinner: true });
 
-  let scan;
-  try {
-    await post("/api/scan", {});
-    const tick = async () => {
-      try {
-        scan = await api("/api/scan");
-      } catch {
-        return tick;
-      }
-      if (scan.status === "running") {
-        setScanStatus(
-          `${esc(scan.current ?? "…")} — ${scan.done}/${scan.total} artistes traités`,
-          true
-        );
-        renderResults(scan);
-        return tick;
-      }
+  if (!resume) {
+    try {
+      await post("/api/scan", {});
+    } catch (e) {
+      finishScan(null, e.message);
+      return;
+    }
+  }
+
+  for (;;) {
+    let scan;
+    try {
+      scan = await api("/api/scan");
+    } catch {
+      await sleep(1200); // erreur réseau passagère : on réessaie en silence
+      continue;
+    }
+    if (scan.status === "idle") {
+      finishScan(null, "Aucun scan en cours côté serveur");
+      return;
+    }
+    if (scan.status !== "running") {
       finishScan(scan);
-    };
-    return tick;
-  } catch (e) {
-    finishScan(null, e.message);
+      return;
+    }
+    const label =
+      scan.total > 0
+        ? `${esc(scan.current ?? "…")} — ${scan.done}/${scan.total} artiste(s) traité(s)`
+        : "Lecture du dossier local…";
+    // progress = -1 → barre indéterminée (total inconnu pendant la lecture)
+    const pct = scan.total > 0 ? scan.done / scan.total : -1;
+    setScanStatus(label, { spinner: true, progress: pct });
+    renderResults(scan); // les cartes d'artistes apparaissent au fil de l'eau
+    await sleep(1000);
   }
 }
 
@@ -328,7 +353,7 @@ function buildBody(body, a) {
     panel.className = "status-panel";
     panel.innerHTML =
       `<p class="msg">Aucun album studio trouvé dans MusicBrainz pour « ${esc(a.dbName || a.name)} ». ` +
-      "Cet artiste n'a peut-être pas de discographie studio enregistrée.</p>`;
+      `Cet artiste n'a peut-être pas de discographie studio enregistrée.</p>`;
     body.appendChild(panel);
   }
 
@@ -401,11 +426,7 @@ function renderResults(scan) {
     if (s.root) $("#rootPath").value = s.root;
     renderExclusions();
     if (s.scan && s.scan.status === "running") {
-      state.scanning = true;
-      $("#btnScan").disabled = true;
-      setScanStatus("Comparaison en cours…", true);
-      renderResults(s.scan);
-      startScan();
+      startScan(true); // reprend le suivi sans relancer le scan
     } else if (s.scan && s.scan.status !== "idle") {
       finishScan(s.scan);
     }

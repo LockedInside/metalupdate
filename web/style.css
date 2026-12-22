@@ -137,8 +137,35 @@ button.small { padding: 5px 10px; font-size: 0.82rem; border-radius: 7px; }
   background: var(--panel-2);
   border: 1px solid var(--line);
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scan-status-line {
+  display: flex;
   align-items: center;
   gap: 10px;
+}
+.progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.5s ease;
+}
+.progress.indeterminate .progress-fill {
+  width: 35%;
+  animation: progress-slide 1.3s ease-in-out infinite;
+}
+@keyframes progress-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
 }
 .scan-status .spinner {
   width: 16px; height: 16px;
