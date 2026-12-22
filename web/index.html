@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MetalUpdate</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚔️</text></svg>">
+</head>
+<body>
+  <header>
+    <h1>⚔️ MetalUpdate</h1>
+    <p class="tagline">Compare ta collection de métal avec la discographie MusicBrainz et liste tes albums manquants.</p>
+  </header>
+
+  <main>
+    <section class="card" id="config">
+      <div class="row">
+        <div class="grow">
+          <label for="rootPath">Dossier de musique</label>
+          <div class="input-row">
+            <input id="rootPath" type="text" placeholder="D:\Musique\metal" spellcheck="false">
+            <button id="btnPick" class="secondary">Parcourir…</button>
+            <button id="btnApplyRoot" class="secondary">Appliquer</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="row split">
+        <div class="grow">
+          <label>Exclusions <small>(sous-dossiers ignorés au scan)</small></label>
+          <div id="exclusions" class="chips"></div>
+          <div class="input-row">
+            <input id="exclusionInput" type="text" placeholder="ex. Anathema / Boîte à chaussures" spellcheck="false">
+            <button id="btnAddExclusion" class="secondary">Ajouter</button>
+          </div>
+        </div>
+        <button id="btnScan" class="primary big">Lancer la comparaison</button>
+      </div>
+
+      <div id="scanStatus" class="scan-status hidden"></div>
+    </section>
+
+    <section id="results"></section>
+  </main>
+
+  <footer>
+    Données artistiques : <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>
+    · Code : <a href="https://github.com/LockedInside/metalupdate" target="_blank" rel="noopener">github.com/LockedInside/metalupdate</a>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,415 @@
+/* MetalUpdate — logique de l'interface */
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+
+const state = {
+  root: null,
+  exclusions: [],
+  artists: [], // résultats de la dernière comparaison
+  scanning: false,
+};
+
+/* ---------------- Utilitaires API ---------------- */
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  let data = {};
+  try { data = await res.json(); } catch { /* réponse vide */ }
+  if (!res.ok) throw new Error(data.error || `Erreur HTTP ${res.status}`);
+  return data;
+}
+
+const post = (path, body) =>
+  api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------------- Configuration ---------------- */
+function renderExclusions() {
+  const box = $("#exclusions");
+  box.innerHTML = "";
+  for (const e of state.exclusions) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const label = document.createElement("span");
+    label.textContent = e;
+    const rm = document.createElement("button");
+    rm.textContent = "✕";
+    rm.title = "Retirer l'exclusion";
+    rm.addEventListener("click", async () => {
+      state.exclusions = state.exclusions.filter((x) => x !== e);
+      await post("/api/exclusions", { exclusions: state.exclusions });
+      renderExclusions();
+    });
+    chip.append(label, rm);
+    box.appendChild(chip);
+  }
+}
+
+async function applyRoot(path) {
+  if (!path) return;
+  const res = await post("/api/root", { path });
+  state.root = res.root;
+  $("#rootPath").value = res.root;
+}
+
+async function bindConfig() {
+  $("#btnPick").addEventListener("click", async () => {
+    const btn = $("#btnPick");
+    btn.disabled = true;
+    try {
+      const res = await post("/api/picker", {});
+      if (res.path) await applyRoot(res.path);
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#btnApplyRoot").addEventListener("click", async () => {
+    try {
+      await applyRoot($("#rootPath").value.trim());
+    } catch (e) {
+      alert(e.message);
+    }
+  });
+
+  const addExclusion = async () => {
+    const input = $("#exclusionInput");
+    const value = input.value.trim();
+    if (!value) return;
+    state.exclusions.push(value);
+    input.value = "";
+    await post("/api/exclusions", { exclusions: state.exclusions });
+    renderExclusions();
+  };
+  $("#btnAddExclusion").addEventListener("click", addExclusion);
+  $("#exclusionInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") addExclusion();
+  });
+
+  $("#btnScan").addEventListener("click", startScan);
+}
+
+/* ---------------- Scan ---------------- */
+function setScanStatus(html, spinner = false) {
+  const box = $("#scanStatus");
+  box.classList.remove("hidden");
+  box.innerHTML = (spinner ? '<span class="spinner"></span>' : "") + html;
+}
+
+async function startScan() {
+  if (state.scanning) return;
+  state.scanning = true;
+  state.artists = [];
+  renderResults();
+  $("#btnScan").disabled = true;
+  setScanStatus("Lecture du dossier…", true);
+
+  let scan;
+  try {
+    await post("/api/scan", {});
+    const tick = async () => {
+      try {
+        scan = await api("/api/scan");
+      } catch {
+        return tick;
+      }
+      if (scan.status === "running") {
+        setScanStatus(
+          `${esc(scan.current ?? "…")} — ${scan.done}/${scan.total} artistes traités`,
+          true
+        );
+        renderResults(scan);
+        return tick;
+      }
+      finishScan(scan);
+    };
+    return tick;
+  } catch (e) {
+    finishScan(null, e.message);
+  }
+}
+
+function finishScan(scan, error) {
+  state.scanning = false;
+  $("#btnScan").disabled = false;
+  if (error || (scan && scan.status === "error")) {
+    setScanStatus(`Échec : ${esc(error || (scan && scan.error) || "erreur inconnue")}`);
+    state.artists = (scan && scan.artists) || [];
+    renderResults(scan || null);
+    return;
+  }
+  state.artists = (scan && scan.artists) || [];
+  const missing = state.artists.reduce((n, a) => n + (a.missingCount || 0), 0);
+  setScanStatus(
+    `Terminé en ${esc(scan ? scan.elapsed : "?")} s — ${state.artists.length} artistes, ` +
+      `<strong>${missing}</strong> album(s) manquant(s).`
+  );
+  renderResults(scan || null);
+}
+
+/* ---------------- Résultats ---------------- */
+function artistCard(a) {
+  const card = document.createElement("div");
+  card.className = `artist ${esc(a.status)}`;
+
+  const dbLabel = a.dbName
+    ? `${esc(a.dbName)}${a.dbCountry ? " (" + esc(a.dbCountry) + ")" : ""}`
+    : esc(a.name);
+  const localLabel = a.localCount === 1 ? "1 album local" : `${a.localCount} albums locaux`;
+
+  let counts;
+  if (a.status === "not-found" || a.status === "error") {
+    counts = `<span class="none">${esc(a.status === "error" ? "erreur" : "non reconnu")}</span>`;
+  } else {
+    counts =
+      `<span class="ok">${a.foundCount} trouvé(s)</span>` +
+      (a.missingCount
+        ? `<span class="missing">${a.missingCount} manquant(s)</span>`
+        : `<span class="none">complet</span>`);
+  }
+
+  card.innerHTML = `
+    <div class="artist-head">
+      <div class="grow">
+        <h3>${esc(a.name)}</h3>
+        <div class="meta">${dbLabel} · ${localLabel}</div>
+      </div>
+      <div class="counts">${counts}</div>
+      <div class="actions">
+        <button class="small act-exclude" title="Ignorer ce dossier au prochain scan">Exclure</button>
+        <button class="chevron" title="Détails">▾</button>
+      </div>
+    </div>
+    <div class="artist-body hidden"></div>`;
+
+  const body = card.querySelector(".artist-body");
+  card.querySelector(".artist-head").addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    body.classList.toggle("hidden");
+  });
+  card.querySelector(".act-exclude").addEventListener("click", (e) => {
+    e.stopPropagation();
+    excludeArtist(a);
+  });
+
+  buildBody(body, a);
+  return card;
+}
+
+function ulClass(items, cls) {
+  const ul = document.createElement("ul");
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="t" style="opacity:.5">—</span>`;
+    ul.appendChild(li);
+    return ul;
+  }
+  for (const it of items) {
+    const li = document.createElement("li");
+    li.className = cls;
+    const t = document.createElement("div");
+    const span = document.createElement("span");
+    span.className = "t";
+    span.textContent = it.title;
+    if (it.matchedLocal) {
+      const p = document.createElement("span");
+      p.className = "path";
+      p.textContent = it.matchedLocal;
+      span.appendChild(p);
+    }
+    t.appendChild(span);
+    const y = document.createElement("span");
+    y.className = "y";
+    y.textContent = it.year || "?";
+    li.append(t, y);
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+function buildBody(body, a) {
+  body.innerHTML = "";
+
+  if (a.status === "not-found" || a.status === "ambiguous") {
+    const panel = document.createElement("div");
+    panel.className = "status-panel";
+    const msg = document.createElement("p");
+    msg.className = "msg";
+    msg.textContent =
+      a.status === "not-found"
+        ? "Artiste non reconnu dans MusicBrainz : indique le nom à rechercher ou choisis un des résultats ci-dessous."
+        : "Plusieurs artistes possibles : choisis le bon pour continuer.";
+    panel.appendChild(msg);
+
+    // Recherche manuelle
+    const row = document.createElement("div");
+    row.className = "search-row";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.placeholder = "Nom de l'artiste dans MusicBrainz…";
+    input.value = a.status === "not-found" ? a.name : "";
+    const btn = document.createElement("button");
+    btn.textContent = "Rechercher";
+    const list = document.createElement("div");
+    list.className = "cand-list";
+    row.append(input, btn);
+    panel.append(row, list);
+
+    const renderCands = (artists) => {
+      list.innerHTML = "";
+      for (const c of artists) {
+        const line = document.createElement("div");
+        line.className = "cand";
+        const who = document.createElement("div");
+        who.className = "who";
+        who.innerHTML =
+          `${esc(c.name)}` +
+          `<small>${[c.country, c.disambiguation, c.score ? "score " + c.score : ""]
+            .filter(Boolean)
+            .map(esc)
+            .join(" · ")}</small>`;
+        const pick = document.createElement("button");
+        pick.className = "small";
+        pick.textContent = "Choisir";
+        pick.addEventListener("click", async () => {
+          pick.disabled = true;
+          try {
+            const updated = await post("/api/artist/choose", { name: a.name, mbid: c.mbid });
+            const idx = state.artists.findIndex((x) => x.name === a.name);
+            state.artists[idx] = updated;
+            renderResults();
+          } catch (e) {
+            alert(e.message);
+            pick.disabled = false;
+          }
+        });
+        line.append(who, pick);
+        list.appendChild(line);
+      }
+      if (!artists.length) list.innerHTML = '<span class="t" style="opacity:.5">Aucun résultat.</span>';
+    };
+
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const res = await post("/api/artist/search", { query: input.value.trim() });
+        renderCands(res.artists);
+      } catch (e) {
+        list.innerHTML = "";
+        alert(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    if (a.candidates && a.candidates.length) renderCands(a.candidates);
+    body.appendChild(panel);
+    return;
+  }
+
+  if (a.status === "error") {
+    const panel = document.createElement("div");
+    panel.className = "status-panel error";
+    panel.innerHTML = `<p class="msg">Erreur : ${esc(a.error || "inconnue")}</p>`;
+    body.appendChild(panel);
+    return;
+  }
+
+  if (a.status === "empty-db") {
+    const panel = document.createElement("div");
+    panel.className = "status-panel";
+    panel.innerHTML =
+      `<p class="msg">Aucun album studio trouvé dans MusicBrainz pour « ${esc(a.dbName || a.name)} ». ` +
+      "Cet artiste n'a peut-être pas de discographie studio enregistrée.</p>`;
+    body.appendChild(panel);
+  }
+
+  const col = (title, items, cls) => {
+    const div = document.createElement("div");
+    const h4 = document.createElement("h4");
+    h4.textContent = title;
+    div.append(h4, ulClass(items, cls));
+    return div;
+  };
+  body.appendChild(col(`✓ Albums trouvés (${a.foundCount})`, a.found, "found"));
+  body.appendChild(col(`✗ Manquants (${a.missingCount})`, a.missing, "miss"));
+  if (a.extras && a.extras.length) {
+    body.appendChild(col(`◌ Dans ta collection, pas dans la base (${a.extras.length})`, a.extras, "extra"));
+  }
+}
+
+function excludeArtist(a) {
+  if (!state.exclusions.includes(a.relPath)) state.exclusions.push(a.relPath);
+  post("/api/exclusions", { exclusions: state.exclusions })
+    .then((res) => {
+      state.exclusions = res.exclusions;
+      renderExclusions();
+      state.artists = state.artists.filter((x) => x.name !== a.name);
+      renderResults();
+    })
+    .catch((e) => alert(e.message));
+}
+
+function renderResults(scan) {
+  const box = $("#results");
+  box.innerHTML = "";
+  const artists = (scan && scan.artists) || state.artists;
+
+  if (!artists.length) {
+    if (!state.scanning) {
+      const p = document.createElement("div");
+      p.className = "empty";
+      p.textContent = "Lance une comparaison pour voir tes albums manquants.";
+      box.appendChild(p);
+    }
+    return;
+  }
+
+  const head = document.createElement("div");
+  head.className = "results-head";
+  const totalMissing = artists.reduce((n, a) => n + (a.missingCount || 0), 0);
+  head.innerHTML =
+    `<h2>Artistes (${artists.length})</h2>` +
+    `<div class="summary">${totalMissing} album(s) manquant(s) au total</div>`;
+  box.appendChild(head);
+
+  const sorted = [...artists].sort((x, y) => {
+    const s = (x.status === "not-found" || x.status === "error") - (y.status === "not-found" || y.status === "error");
+    if (s) return s;
+    if ((y.missingCount || 0) !== (x.missingCount || 0))
+      return (y.missingCount || 0) - (x.missingCount || 0);
+    return x.name.localeCompare(y.name, "fr");
+  });
+  for (const a of sorted) box.appendChild(artistCard(a));
+}
+
+/* ---------------- Init ---------------- */
+(async function init() {
+  bindConfig();
+  try {
+    const s = await api("/api/state");
+    state.root = s.root;
+    state.exclusions = s.exclusions || [];
+    if (s.root) $("#rootPath").value = s.root;
+    renderExclusions();
+    if (s.scan && s.scan.status === "running") {
+      state.scanning = true;
+      $("#btnScan").disabled = true;
+      setScanStatus("Comparaison en cours…", true);
+      renderResults(s.scan);
+      startScan();
+    } else if (s.scan && s.scan.status !== "idle") {
+      finishScan(s.scan);
+    }
+  } catch {
+    /* premier lancement : rien à restaurer */
+  }
+})();

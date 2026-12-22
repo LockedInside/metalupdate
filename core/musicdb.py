@@ -1,0 +1,219 @@
+"""Client MusicBrainz : recherche d'artistes et discographies studio.
+
+- Cache SQLite (TTL 30 jours) pour ne jamais re-télécharger inutilement.
+- Throttling global à ~1 requête/seconde (politique MusicBrainz).
+- Retries avec backoff sur erreurs réseau et 5xx.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+BASE_URL = "https://musicbrainz.org/ws/2"
+USER_AGENT = "metalupdate/0.1 ( https://github.com/LockedInside/metalupdate )"
+CACHE_TTL = 30 * 24 * 60 * 60  # 30 jours
+
+_throttle_lock = threading.Lock()
+_last_request_at = 0.0
+
+_YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+
+
+class MusicBrainzError(RuntimeError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def default_data_dir() -> Path:
+    return Path.home() / ".metalupdate"
+
+
+def _connect(data_dir: Path) -> sqlite3.Connection:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(data_dir / "cache.sqlite", timeout=10)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cache ("
+        " key TEXT PRIMARY KEY,"
+        " data TEXT NOT NULL,"
+        " ts INTEGER NOT NULL)"
+    )
+    return conn
+
+
+def _throttled_get(url: str, params: dict, retries: int = 6) -> dict:
+    """GET JSON avec limitation de débit et retry sur 5xx / réseau."""
+    global _last_request_at
+    last_error = "inconnu"
+    for attempt in range(retries):
+        with _throttle_lock:
+            wait = 1.05 - (time.time() - _last_request_at)
+            if wait > 0:
+                time.sleep(wait)
+            _last_request_at = time.time()
+        try:
+            resp = requests.get(
+                url,
+                params=params,
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            last_error = f"réseau : {exc}"
+            time.sleep(min(2.0 ** (attempt + 1), 30))
+            continue
+        if resp.status_code == 200:
+            try:
+                return resp.json()
+            except ValueError:
+                raise MusicBrainzError("réponse non-JSON de MusicBrainz") from None
+        if 500 <= resp.status_code < 600:
+            last_error = f"HTTP {resp.status_code}"
+            time.sleep(min(2.0 ** (attempt + 1), 30))
+            continue
+        raise MusicBrainzError(
+            f"MusicBrainz a répondu {resp.status_code} : {resp.text[:200]}"
+        )
+    raise MusicBrainzError(
+        f"MusicBrainz inaccessible après {retries} tentatives ({last_error})"
+    )
+
+
+def _cache_get(conn: sqlite3.Connection, key: str):
+    row = conn.execute("SELECT data, ts FROM cache WHERE key = ?", (key,)).fetchone()
+    if row and time.time() - row[1] < CACHE_TTL:
+        try:
+            return json.loads(row[0])
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def _cache_put(conn: sqlite3.Connection, key: str, value) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO cache (key, data, ts) VALUES (?, ?, ?)",
+        (key, json.dumps(value, ensure_ascii=False), int(time.time())),
+    )
+    conn.commit()
+
+
+def _parse_year(value: str | None) -> int | None:
+    if not value:
+        return None
+    m = _YEAR.search(value)
+    return int(m.group(1)) if m else None
+
+
+def search_artists(name: str, limit: int = 10, data_dir: Path | None = None) -> list[dict]:
+    """Recherche d'artistes dans MusicBrainz (résultat paginé, le plus pertinent d'abord)."""
+    name = name.strip()
+    if not name:
+        return []
+    data_dir = data_dir or default_data_dir()
+    key = f"artist-search:{name.lower()}"
+    conn = _connect(data_dir)
+    try:
+        cached = _cache_get(conn, key)
+        if cached is not None:
+            return cached
+        data = _throttled_get(f"{BASE_URL}/artist", {"query": name, "limit": limit})
+        artists = [
+            {
+                "mbid": a.get("id"),
+                "name": (a.get("name") or "").strip(),
+                "type": a.get("type") or "",
+                "country": a.get("country") or "",
+                "disambiguation": a.get("disambiguation") or "",
+                "score": a.get("score") or 0,
+            }
+            for a in data.get("artists", [])
+            if a.get("id")
+        ]
+        _cache_put(conn, key, artists)
+        return artists
+    finally:
+        conn.close()
+
+
+def get_artist(mbid: str, data_dir: Path | None = None) -> dict:
+    """Détails d'un artiste (nom, pays, description, genres)."""
+    data_dir = data_dir or default_data_dir()
+    key = f"artist:{mbid}"
+    conn = _connect(data_dir)
+    try:
+        cached = _cache_get(conn, key)
+        if cached is not None:
+            return cached
+        data = _throttled_get(f"{BASE_URL}/artist/{mbid}", {})
+        artist = {
+            "mbid": data.get("id", mbid),
+            "name": (data.get("name") or "").strip(),
+            "type": data.get("type") or "",
+            "country": data.get("country") or "",
+            "disambiguation": (data.get("disambiguation") or "").strip(),
+            "genres": sorted(
+                {g.get("name") for g in data.get("genres", []) if g.get("name")}
+            ),
+        }
+        _cache_put(conn, key, artist)
+        return artist
+    finally:
+        conn.close()
+
+
+def get_albums(mbid: str, data_dir: Path | None = None) -> list[dict]:
+    """Tous les albums studio (release-group type « Album ») d'un artiste, triés par année."""
+    data_dir = data_dir or default_data_dir()
+    key = f"albums:{mbid}"
+    conn = _connect(data_dir)
+    try:
+        cached = _cache_get(conn, key)
+        if cached is not None:
+            return cached
+
+        page_size = 100
+        offset = 0
+        albums: list[dict] = []
+        while True:
+            data = _throttled_get(
+                f"{BASE_URL}/release-group",
+                {
+                    "artist": mbid,
+                    "type": "album",  # majuscule => 400 "not a recognized type"
+                    "limit": page_size,
+                    "offset": offset,
+                },
+            )
+            groups = data.get("release-groups", [])
+            for group in groups:
+                title = (group.get("title") or "").strip()
+                if not title:
+                    continue
+                year = _parse_year(group.get("first-release-date")) or _parse_year(
+                    group.get("date")
+                )
+                albums.append({"title": title, "year": year})
+            offset += page_size
+            if not groups:
+                break
+
+        # Dé-doublonne (certains titres sont regroupés de façon inattendue) puis trie.
+        seen = set()
+        unique = []
+        for album in albums:
+            ident = (album["title"].lower(), album["year"])
+            if ident in seen:
+                continue
+            seen.add(ident)
+            unique.append(album)
+        unique.sort(key=lambda a: (a["year"] or 9999, a["title"].lower()))
+        _cache_put(conn, key, unique)
+        return unique
+    finally:
+        conn.close()
