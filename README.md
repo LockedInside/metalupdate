@@ -81,7 +81,7 @@ web/
 
 ## Limites connues
 
-- Seuls les **albums studio** (type « Album ») de MusicBrainz sont pris en compte (pas les EP, live, compilations) : c'est un choix volontaire pour limiter les faux négatifs.
+- Seuls les **albums** (type « Album ») de MusicBrainz sont pris en compte (pas les EP ni les singles) ; les enregistrements live (titres « AAAA-MM-JJ : lieu » / « Live in … ») sont exclus des « manquants ». Les box sets et rééditions regroupées de MusicBrainz peuvent apparaître : ce sont des faux négatifs possibles, à ignorer si besoin.
 - Les artistes dont la discographie n'est pas dans MusicBrainz (très petits labels, bootlegs) apparaîtront en « non reconnu ».
 - MusicBrainz peut renvoyer `503` (serveur chargé) : l'application retente automatiquement avec backoff ; si ça persiste, relance le scan plus tard.
 

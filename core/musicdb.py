@@ -23,6 +23,9 @@ _throttle_lock = threading.Lock()
 _last_request_at = 0.0
 
 _YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+# Enregistrements live dans MusicBrainz (titres « AAAA-MM-JJ : lieu » / « Live in … ») :
+# classés type « Album » mais pas des albums studio — on les exclut des « manquants ».
+_LIVE_TITLE = re.compile(r"^\d{4}-\d{2}-\d{2}\s*:|^Live in \w", re.IGNORECASE)
 
 
 class MusicBrainzError(RuntimeError):
@@ -193,7 +196,7 @@ def get_albums(mbid: str, data_dir: Path | None = None) -> list[dict]:
             groups = data.get("release-groups", [])
             for group in groups:
                 title = (group.get("title") or "").strip()
-                if not title:
+                if not title or _LIVE_TITLE.match(title):
                     continue
                 year = _parse_year(group.get("first-release-date")) or _parse_year(
                     group.get("date")
