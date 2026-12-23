@@ -30,7 +30,7 @@ WEB_DIR = _BASE / "web"
 DATA_DIR = settings.default_data_dir()
 PORT = int(os.environ.get("METALUPDATE_PORT", "8321"))
 
-VERSION = "0.4"
+VERSION = "0.5"
 
 
 def _setup_logging() -> None:
@@ -357,6 +357,12 @@ def api_scan_status():
     if JOB is None:
         return jsonify({"status": "idle"})
     return jsonify(JOB.snapshot())
+
+
+@app.get("/api/health")
+def api_health():
+    """Pré-vol : état de MusicBrainz (ok | busy | down), sans lancer de scan."""
+    return jsonify(musicdb.check_health())
 
 
 @app.post("/api/artist/choose")

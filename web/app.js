@@ -101,6 +101,7 @@ async function bindConfig() {
   });
 
   $("#btnScan").addEventListener("click", startScan);
+  $("#btnHealth").addEventListener("click", checkHealth);
 }
 
 /* ---------------- Scan ---------------- */
@@ -123,15 +124,59 @@ function setScanStatus(html, opts = {}) {
   }
 }
 
+/* ---------- Pré-vol MusicBrainz ---------- */
+async function checkHealth() {
+  const btn = $("#btnHealth");
+  btn.disabled = true;
+  setScanStatus("Vérification de l'état de MusicBrainz…", { spinner: true });
+  try {
+    renderHealth(await api("/api/health"));
+  } catch (e) {
+    setScanStatus(`Vérification impossible : ${esc(e.message)}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderHealth(health) {
+  const box = $("#scanStatus");
+  const icon =
+    health.status === "ok" ? "✅" : health.status === "busy" ? "⚠️" : "❌";
+  box.classList.remove("hidden");
+  box.innerHTML =
+    `<div class="scan-status-line health-${esc(health.status)}">` +
+    `${icon} ${esc(health.message)}</div>`;
+}
+
 async function startScan(resume = false) {
   if (state.scanning) return;
   state.scanning = true;
   state.artists = [];
   renderResults();
   $("#btnScan").disabled = true;
+  $("#btnHealth").disabled = true;
   setScanStatus("Lecture du dossier…", { spinner: true });
 
   if (!resume) {
+    // Pré-vol : on vérifie l'état de MusicBrainz AVANT de lancer le scan,
+    // pour ne pas rester des heures sur « 0/180 » si le serveur est saturé.
+    setScanStatus("Vérification de l'état de MusicBrainz…", { spinner: true });
+    let health = null;
+    try {
+      health = await api("/api/health");
+    } catch {
+      /* liaison locale en échec : on ne bloque pas, le scan essaiera quand même */
+    }
+    if (health) renderHealth(health);
+    if (health && health.status !== "ok") {
+      if (!confirm(`${health.message}\n\nLancer la comparaison quand même ?`)) {
+        state.scanning = false;
+        $("#btnScan").disabled = false;
+        $("#btnHealth").disabled = false;
+        return;
+      }
+      setScanStatus("Lancement de la comparaison…", { spinner: true });
+    }
     try {
       await post("/api/scan", {});
     } catch (e) {
@@ -202,6 +247,7 @@ async function startScan(resume = false) {
 function finishScan(scan, error) {
   state.scanning = false;
   $("#btnScan").disabled = false;
+  $("#btnHealth").disabled = false;
   if (error || (scan && scan.status === "error")) {
     setScanStatus(`Échec : ${esc(error || (scan && scan.error) || "erreur inconnue")}`);
     state.artists = (scan && scan.artists) || [];

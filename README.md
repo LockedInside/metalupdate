@@ -10,7 +10,8 @@ MetalUpdate compare ta **collection de musique locale** avec la **discographie M
 - 🔍 **Base de données MusicBrainz** : recherche d'artiste + albums studio, avec :
   - cache SQLite de 30 jours (`~/.metalupdate/cache.sqlite`) — pas de re-téléchargement inutile ;
   - throttling à ~1 requête/seconde (politique MusicBrainz) ;
-  - retries avec backoff sur 5xx / erreurs réseau.
+  - retries avec backoff sur 5xx / erreurs réseau ;
+  - **pré-vol** : bouton « Vérifier MusicBrainz » (et vérification automatique avant le scan) pour connaître l'état du serveur avant de lancer la comparaison.
 - 🧩 **Matching intelligent** : normalisation (accents, ponctuation) + similarité floue (rapidfuzz) + tolérance de ±2 ans sur l'année.
 - 🚫 **Exclusions** : liste de sous-dossiers à ignorer (bouton « Exclure » directement sur un artiste).
 - 🆕 **Artiste non reconnu** : cherche le bon nom dans MusicBrainz, choisis le bon artiste ; le choix est **mémorisé** (alias persisté).
@@ -89,7 +90,7 @@ web/
 
 - Seuls les **albums** (type « Album ») de MusicBrainz sont pris en compte (pas les EP ni les singles) ; les enregistrements live (titres « AAAA-MM-JJ : lieu » / « Live in … ») sont exclus des « manquants ». Les box sets et rééditions regroupées de MusicBrainz peuvent apparaître : ce sont des faux négatifs possibles, à ignorer si besoin.
 - Les artistes dont la discographie n'est pas dans MusicBrainz (très petits labels, bootlegs) apparaîtront en « non reconnu ».
-- MusicBrainz peut renvoyer `503` (serveur chargé) : l'application retente quelques fois par artiste, puis **arrête le scan** avec un message clair si 3 artistes consécutifs échouent (circuit d'arrêt). Relance le scan quand MusicBrainz a repris ; les artistes déjà téléchargés sont en cache (30 jours) et seront instantanés.
+- MusicBrainz peut renvoyer `503` (serveur chargé) : le **pré-vol** (bouton « Vérifier MusicBrainz », ou automatique au lancement du scan) te le signale d'avance ; si le scan part quand même, l'application retente quelques fois par artiste puis **l'arrête** avec un message clair après 3 artistes consécutifs en erreur (circuit d'arrêt). Relance quand MusicBrainz a repris ; les artistes déjà téléchargés sont en cache (30 jours) et seront instantanés.
 
 ## Licence
 

@@ -68,6 +68,7 @@ footer a:hover { text-decoration: underline; }
   flex-wrap: wrap;
 }
 .grow { flex: 1; min-width: 260px; }
+.actions-col { display: flex; gap: 8px; align-items: center; }
 
 label { color: var(--muted); font-size: 0.85rem; }
 label small { opacity: 0.8; }
@@ -145,6 +146,9 @@ button.small { padding: 5px 10px; font-size: 0.82rem; border-radius: 7px; }
   align-items: center;
   gap: 10px;
 }
+.scan-status-line.health-ok { color: var(--ok); font-weight: 600; }
+.scan-status-line.health-busy { color: var(--warn); font-weight: 600; }
+.scan-status-line.health-down { color: var(--bad); font-weight: 600; }
 .progress {
   height: 8px;
   border-radius: 999px;

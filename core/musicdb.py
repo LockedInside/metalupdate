@@ -103,6 +103,73 @@ def _throttled_get(url: str, params: dict, retries: int = 3) -> dict:
     )
 
 
+def check_health(timeout: float = 20.0) -> dict:
+    """Vérification rapide de l'état de MusicBrainz (1 tentative, sans retry ni cache).
+
+    Sert de « pré-vol » avant le scan : on sait si MusicBrainz répond
+    (et en combien de temps), est saturé (503) ou injoignable (réseau),
+    AVANT de lancer la comparaison.
+    Pas de retries ici : c'est une sonde d'état, pas un téléchargement.
+    Le timeout est volontairement le même que celui du scan (20 s) :
+    si la sonde réussit en < 20 s, le scan a de bonnes chances de passer.
+    """
+    global _last_request_at
+    with _throttle_lock:
+        wait = 1.05 - (time.time() - _last_request_at)
+        if wait > 0:
+            time.sleep(wait)
+        _last_request_at = time.time()
+    t0 = time.time()
+    try:
+        resp = requests.get(
+            f"{BASE_URL}/artist",
+            params={"query": "Metallica", "limit": 1},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        latency_ms = int((time.time() - t0) * 1000)
+        log.warning(
+            "MusicBrainz pré-vol — injoignable (%s) en %d ms",
+            type(exc).__name__,
+            latency_ms,
+        )
+        return {
+            "status": "down",
+            "latency_ms": latency_ms,
+            "http_status": None,
+            "message": (
+                "MusicBrainz est injoignable (problème réseau). "
+                "Vérifiez votre connexion ou réessayez dans quelques minutes."
+            ),
+        }
+    latency_ms = int((time.time() - t0) * 1000)
+    if resp.status_code == 200:
+        return {
+            "status": "ok",
+            "latency_ms": latency_ms,
+            "http_status": 200,
+            "message": f"MusicBrainz répond (en {latency_ms} ms). Prêt pour la comparaison.",
+        }
+    message = (
+        "MusicBrainz est saturé"
+        if resp.status_code in (502, 503, 504)
+        else "MusicBrainz répond de façon inattendue"
+    )
+    log.warning(
+        "MusicBrainz pré-vol — HTTP %d en %d ms", resp.status_code, latency_ms
+    )
+    return {
+        "status": "busy",
+        "latency_ms": latency_ms,
+        "http_status": resp.status_code,
+        "message": (
+            f"{message} (HTTP {resp.status_code}). "
+            "Le scan risque d'être interrompu — réessayez dans quelques minutes."
+        ),
+    }
+
+
 def _cache_get(conn: sqlite3.Connection, key: str):
     row = conn.execute("SELECT data, ts FROM cache WHERE key = ?", (key,)).fetchone()
     if row and time.time() - row[1] < CACHE_TTL:
