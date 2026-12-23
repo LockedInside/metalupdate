@@ -149,6 +149,7 @@ button.small { padding: 5px 10px; font-size: 0.82rem; border-radius: 7px; }
 .scan-status-line.health-ok { color: var(--ok); font-weight: 600; }
 .scan-status-line.health-busy { color: var(--warn); font-weight: 600; }
 .scan-status-line.health-down { color: var(--bad); font-weight: 600; }
+.scan-status-line.last-scan { color: var(--muted); }
 .progress {
   height: 8px;
   border-radius: 999px;

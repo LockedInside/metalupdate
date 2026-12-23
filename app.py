@@ -11,6 +11,7 @@ sont mémorisés dans ``~/.metalupdate``.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -30,7 +31,7 @@ WEB_DIR = _BASE / "web"
 DATA_DIR = settings.default_data_dir()
 PORT = int(os.environ.get("METALUPDATE_PORT", "8321"))
 
-VERSION = "0.5"
+VERSION = "0.6"
 
 
 def _setup_logging() -> None:
@@ -218,6 +219,35 @@ def _run_job_inner(job: ScanJob, root: str) -> None:
     log.info("scan terminé : %d artiste(s)", len(job.artists))
 
 
+def _save_last_scan(job: ScanJob, root: str) -> None:
+    """Persiste les derniers résultats (scan terminé ou arrêté) dans
+    ``~/.metalupdate/last_scan.json`` : à la réouverture, la page les
+    redonne sans repartir une comparaison complète."""
+    snap = job.snapshot()
+    payload = {
+        "saved_at": time.time(),
+        "root": root,
+        "status": snap["status"],
+        "error": snap.get("error"),
+        "total": snap["total"],
+        "elapsed": snap.get("elapsed"),
+        "artists": snap["artists"],
+    }
+    path = DATA_DIR / "last_scan.json"
+    tmp = path.with_name("last_scan.json.tmp")
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        tmp.replace(path)
+        log.info(
+            "derniers résultats enregistrés (%d artiste(s), statut=%s)",
+            len(snap["artists"]), snap["status"],
+        )
+    except OSError:
+        log.exception("impossible d'enregistrer les derniers résultats")
+
+
 def _run_job(job: ScanJob, root: str) -> None:
     log.info("scan démarré (dossier=%s)", root)
     try:
@@ -225,6 +255,7 @@ def _run_job(job: ScanJob, root: str) -> None:
     except Exception:
         log.exception("erreur inattendue pendant le scan")
         _fail_job(job, "Erreur inattendue pendant le scan (détails dans metalupdate.log)")
+    _save_last_scan(job, root)
 
 
 def start_scan(root: str) -> ScanJob:
@@ -363,6 +394,19 @@ def api_scan_status():
 def api_health():
     """Pré-vol : état de MusicBrainz (ok | busy | down), sans lancer de scan."""
     return jsonify(musicdb.check_health())
+
+
+@app.get("/api/last_scan")
+def api_last_scan():
+    """Derniers résultats enregistrés (terminés ou arrêtés), pour les
+    redonner à l'ouverture sans repartir une comparaison. ``{}`` s'il
+    n'y en a pas encore."""
+    path = DATA_DIR / "last_scan.json"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return jsonify(json.load(fh))
+    except (OSError, json.JSONDecodeError):
+        return jsonify({})
 
 
 @app.post("/api/artist/choose")

@@ -11,7 +11,8 @@ MetalUpdate compare ta **collection de musique locale** avec la **discographie M
   - cache SQLite de 30 jours (`~/.metalupdate/cache.sqlite`) — pas de re-téléchargement inutile ;
   - throttling à ~1 requête/seconde (politique MusicBrainz) ;
   - retries avec backoff sur 5xx / erreurs réseau ;
-  - **pré-vol** : bouton « Vérifier MusicBrainz » (et vérification automatique avant le scan) pour connaître l'état du serveur avant de lancer la comparaison.
+  - **pré-vol** : bouton « Vérifier MusicBrainz » (et vérification automatique avant le scan) pour connaître l'état du serveur avant de lancer la comparaison ;
+  - **derniers résultats persistés** : la dernière comparaison (terminée ou arrêtée) est enregistrée dans `~/.metalupdate/last_scan.json` et redonnée à l'ouverture — pas besoin de relancer le scan pour revoir tes albums manquants.
 - 🧩 **Matching intelligent** : normalisation (accents, ponctuation) + similarité floue (rapidfuzz) + tolérance de ±2 ans sur l'année.
 - 🚫 **Exclusions** : liste de sous-dossiers à ignorer (bouton « Exclure » directement sur un artiste).
 - 🆕 **Artiste non reconnu** : cherche le bon nom dans MusicBrainz, choisis le bon artiste ; le choix est **mémorisé** (alias persisté).

@@ -498,6 +498,45 @@ function renderResults(scan) {
   for (const a of sorted) box.appendChild(artistCard(a));
 }
 
+/* ---------------- Derniers résultats ---------------- */
+async function restoreLastScan() {
+  let ls;
+  try {
+    ls = await api("/api/last_scan");
+  } catch {
+    return;
+  }
+  if (!ls || !ls.artists || !ls.artists.length) return;
+
+  state.artists = ls.artists;
+  renderResults();
+
+  const when = new Date(ls.saved_at * 1000).toLocaleString("fr-FR", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const missing = state.artists.reduce((n, a) => n + (a.missingCount || 0), 0);
+  let message;
+  if (ls.status === "error") {
+    message =
+      `⏹ Dernier scan arrêté le ${when} : ${esc(ls.error || "erreur inconnue")} ` +
+      `(${ls.artists.length} artiste(s) traité(s)). Clique sur « Lancer la comparaison » pour mettre à jour.`;
+  } else {
+    message =
+      `💾 Derniers résultats du ${when} — ${state.artists.length} artiste(s), ` +
+      `<strong>${missing}</strong> album(s) manquant(s). ` +
+      `Clique sur « Lancer la comparaison » pour mettre à jour.`;
+  }
+  if (ls.root && state.root && ls.root !== state.root) {
+    message += ` <span style="opacity:.7">(résultats du dossier ${esc(ls.root)})</span>`;
+  }
+  const box = $("#scanStatus");
+  box.classList.remove("hidden");
+  box.innerHTML = `<div class="scan-status-line last-scan">${message}</div>`;
+}
+
 /* ---------------- Init ---------------- */
 (async function init() {
   bindConfig();
@@ -511,6 +550,10 @@ function renderResults(scan) {
       startScan(true); // reprend le suivi sans relancer le scan
     } else if (s.scan && s.scan.status !== "idle") {
       finishScan(s.scan);
+    } else {
+      // Aucun scan en mémoire : on redonne les derniers résultats
+      // enregistrés, pour ne pas repartir d'une page blanche.
+      restoreLastScan();
     }
   } catch {
     /* premier lancement : rien à restaurer */
